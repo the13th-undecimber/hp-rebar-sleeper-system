@@ -37,7 +37,8 @@ Look for an option called **Above 4G Decoding**, **Memory Map IO above 4GB**, or
 something similar.
 
 - **It is there** → you do not need this project. Turn it on, then use
-  [arc-rebar](https://github.com/RodBurlamaqui/Intel-ARC-Rebar) simpler than what follows.
+  [arc-rebar](https://github.com/RodBurlamaqui/Intel-ARC-Rebar). It is simpler
+  than what follows.
 - **It is not there at all** → this page is for you.
 
 ---
@@ -211,7 +212,7 @@ the root port above the card instead:
 | `BAR2 unassigned. 16 GiB does not fit here.` followed by `rolling back` | There is not enough address space above your RAM | The machine boots normally with the original BAR. See the appendix |
 | Wrong screen resolution and nothing can see the card, after uninstalling by hand | `modprobe.blacklist=` was left on the kernel command line, so no driver loads | `sudo modprobe i915` (or `xe`) fixes the screen at once; remove the argument and reboot for the BAR |
 | The machine stops before the OS, power LED blinking red and white | This is the firmware, not this project | Count the blinks: red is the major number, white the minor. `3.3` is a graphics initialisation timeout |
-| Cycles fails with a oneAPI initialization error | Blender, not the BAR | Turn off **Preferences → System → Embree on GPU**. Blender may switch it on by itself after an update |
+| Cycles fails with a oneAPI initialization error | Blender, not the BAR. **Embree on GPU** needs a ray tracing library that ships as its own package, and Blender may switch that option on by itself after an update | `sudo apt install libze-intel-gpu-raytracing`, then confirm with `ldconfig -p \| grep ze_intel_gpu_raytracing`. Turning Embree on GPU off avoids it too, but you lose hardware ray tracing |
 
 ## How it works
 
@@ -247,6 +248,12 @@ The B60 is a different case and most of the page above does not apply to it.
 The Pro B60 24GB advertises a 32 GiB BAR out of the box. All you need is
 `pci=nocrs` on the kernel command line. No service, no `modprobe.blacklist=`, no
 `setpci`. Running `hp-rebar-sleeper.sh check` on such a machine says so.
+
+If your B60 is stuck at 256 MB on a **Dell Precision 5820**, that machine has a
+fix of its own:
+[precision-5820-arc-b60-large-bar](https://github.com/skipzx-lab/precision-5820-arc-b60-large-bar).
+It changes a hidden BIOS setting, "MMIO High Granularity Size", with
+`setup_var.efi`, and it needs Above 4G Decoding already enabled.
 
 ## You need a second graphics card
 
@@ -347,7 +354,8 @@ back normally.
 - [arc-rebar](https://github.com/RodBurlamaqui/Intel-ARC-Rebar) — the same core
   idea, but it requires Above 4G Decoding in the BIOS.
 - [precision-5820-arc-b60-large-bar](https://github.com/skipzx-lab/precision-5820-arc-b60-large-bar)
-  — changes a hidden BIOS setting with `setup_var.efi`.
+  — one machine, one card: an Arc Pro B60 stuck at 256 MB in a Dell Precision
+  5820. Changes a hidden BIOS setting with `setup_var.efi`.
 - [geforce-bar1-resize](https://github.com/noon-at-cgn/geforce-bar1-resize)
   — a boot-time BAR resize for GeForce cards.
 
