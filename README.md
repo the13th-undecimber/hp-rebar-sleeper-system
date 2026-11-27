@@ -1,24 +1,24 @@
 # hp-rebar-sleeper-system
 
-Resizable BAR / Large BAR for Intel Arc on HP systems whose BIOS has no
-Above 4G Decoding option. Linux, no BIOS modification.
+Resizable BAR / Large BAR for Intel Arc cards that Linux will not resize by
+itself. No BIOS modification, nothing written to firmware.
 
 - [Read this first](#read-this-first)
-- [Does your BIOS have Above 4G Decoding?](#does-your-bios-have-above-4g-decoding)
+- [Is this your problem?](#is-this-your-problem)
+- [What it actually does](#what-it-actually-does)
 - [Enabling a large BAR](#enabling-a-large-bar)
 - [Arc Pro B60](#arc-pro-b60)
 - [Appendix: 36-bit machines](#appendix-36-bit-machines)
-- [Related projects](#related-projects)
+- [Prior art](#prior-art)
 - [License and credits](#license-and-credits)
 
 ---
 
 ## Read this first
 
-1. **HP machines only.** Everything here was worked out on HP workstations and
-   one HP desktop. It may well apply elsewhere; nobody has checked.
-2. **Linux only.** There is no Windows equivalent of this. See
-   [related projects](#related-projects).
+1. **Linux only.** None of this applies to Windows.
+2. **Four machines have been tested**, three HP and one Lenovo. The approach is
+   not specific to a vendor, but nobody has tried it anywhere else.
 3. **Only the BAR itself is verified.** What is confirmed is that the card ends
    up with a large BAR and that software can then use it. That is all.
 4. **Gaming performance was not measured.** Not once, on any machine. If you are
@@ -31,15 +31,48 @@ entirely, run the uninstaller and reboot.
 
 ---
 
-## Does your BIOS have Above 4G Decoding?
+## Is this your problem?
 
-Look for an option called **Above 4G Decoding**, **Memory Map IO above 4GB**, or
-something similar.
+- Blender lists no Intel GPU under Cycles render devices, even though the card
+  is installed and the display works.
+- `sycl-ls` shows only the CPU.
+- llama.cpp, vLLM, OpenVINO and other oneAPI software cannot find the card.
+- `lspci -vv` says `BAR 2: current size: 256MB` on a card with 12 GB or more.
+- The kernel log says:
 
-- **It is there** → you do not need this project. Turn it on, then use
-  [arc-rebar](https://github.com/RodBurlamaqui/Intel-ARC-Rebar). It is simpler
-  than what follows.
-- **It is not there at all** → this page is for you.
+      Can't resize LMEM BAR - platform support is missing
+      Using a reduced BAR size of 256MiB.
+      Consider enabling 'Resizable BAR' or similar, if available in the BIOS.
+
+- The system sees the card. Nothing can use it.
+
+If your BIOS has an **Above 4G Decoding** option, turn it on first and reboot.
+On its own that is usually not enough — see below — but it costs nothing and it
+changes which kernel arguments you end up needing.
+
+---
+
+## What it actually does
+
+Arc cards put a PCIe switch between the GPU and its root port.
+`pci_resize_resource()` only reprograms the bridge directly above a device, so
+when the kernel tries to grow the BAR it fails with `-ENOSPC` no matter how much
+address space the machine has. **That is the real problem, and it is the same
+whether or not your firmware offers Above 4G Decoding.**
+
+The fix is to write the size you want into the card's Resizable BAR capability
+first, then remove and rescan the whole branch, so that Linux sizes every bridge
+window in the chain at once.
+
+There is a second problem on older machines: some firmware publishes no MMIO
+window above 4 GiB at all, so even after re-enumeration there is nowhere to put
+a large BAR. `pci=nocrs` makes Linux ignore the firmware's address map and use
+the whole physical space instead.
+
+**That second part is conditional, and the installer works out whether you need
+it.** On a machine that already publishes a window above 4 GiB it is left off —
+in particular on a machine with several host bridges, each holding its own slice
+of the address space, discarding that description would be a step backwards.
 
 ---
 
@@ -79,8 +112,8 @@ If the plan looks right, do it:
 Then reboot.
 
 The installer looks at the cards actually fitted and works out the rest: which
-device, which driver, which PCIe root port, and how large a BAR the card
-advertises. It adds the kernel arguments through
+device, which driver, which PCIe root port, how large a BAR the card advertises,
+and whether this machine needs `pci=nocrs`. It adds the kernel arguments through
 `/etc/default/grub.d/hp-rebar-sleeper.cfg`, so `/etc/default/grub` is not
 touched and nothing of yours is edited.
 
@@ -94,21 +127,21 @@ touched and nothing of yours is edited.
 
 A successful boot looks like this:
 
-    0000:03:00.0: 256 MiB -> 16 GiB (driver xe, root port 0000:00:01.0)
-    0000:03:00.0: ReBAR control 0x00000822 -> 0x00000e22
+    0000:67:00.0: 256 MiB -> 4 GiB (driver i915, root port 0000:64:00.0)
+    0000:67:00.0: ReBAR control 0x00000822 -> 0x00000c22
     asking plymouth to quit before the framebuffer moves
     unbinding simpledrm from simple-framebuffer.0
-    removing 0000:00:01.0 subtree
+    removing 0000:64:00.0 subtree
     rescanning
-    0000:03:00.0: BAR2 0x0000000c00000000-0x0000000fffffffff (16384 MiB)
-    loading xe
+    0000:67:00.0: BAR2 0x0000048000000000-0x00000480ffffffff (4096 MiB)
     loading i915
+    loading xe
 
 And the card agrees:
 
-    $ sudo lspci -s 03:00.0 -vv | grep -E 'Region 2:|BAR 2'
-      Region 2: Memory at c00000000 (64-bit, prefetchable) [size=16G]
-        BAR 2: current size: 16GB, supported: 256MB 512MB 1GB 2GB 4GB 8GB 16GB
+    $ sudo lspci -s 67:00.0 -vv | grep -E 'Region 2:|BAR 2'
+      Region 2: Memory at 48000000000 (64-bit, prefetchable) [size=4G]
+        BAR 2: current size: 4GB, supported: 256MB 512MB 1GB 2GB 4GB
 
 You can ask what the state of things is at any time, without changing anything:
 
@@ -132,19 +165,26 @@ uninstall from there.
 
 ## Verified systems
 
-| Machine | Generation | Cards | Driver | Result |
-|---|---|---|---|---|
-| HP Z230 | Haswell, 2013 | B580 | `xe` | 16 GiB |
-| HP Z230 | | Pro B60 + A310 | `xe` + `i915` | 32 GiB + 4 GiB |
-| HP Z240 | Skylake, 2015 | B580 | `xe` | 16 GiB |
-| HP Pavilion h8 | Sandy Bridge, 2011 | A770 | `i915` | 16 GiB, see the appendix |
+| Machine | Generation | Cards | Driver | Result | Needed |
+|---|---|---|---|---|---|
+| HP Z230 | Haswell, 2013 | B580 | `xe` | 16 GiB | `pci=nocrs` |
+| HP Z230 | | Pro B60 + A310 | `xe` + `i915` | 32 GiB + 4 GiB | `pci=nocrs` |
+| HP Z240 | Skylake, 2015 | B580 | `xe` | 16 GiB | `pci=nocrs` |
+| HP Pavilion h8 | Sandy Bridge, 2011 | A770 | `i915` | 16 GiB | `pci=nocrs`, see the appendix |
+| Lenovo ThinkStation P520 | Skylake-W, 2017 | A310 | `i915` | 4 GiB | **nothing but the service** |
 
 All on Ubuntu 26.04.
+
+The P520 is the interesting row. Its firmware publishes four separate windows
+above 4 GiB, one per host bridge, and the BAR landed inside the one belonging to
+the card's own bridge. **No `pci=nocrs`, no `pci=realloc`** — the re-enumeration
+on its own was enough. On the three HP machines, which publish nothing above
+4 GiB, `pci=nocrs` was required.
 
 ### Will my other cards still work?
 
 `pci=nocrs` changes how Linux assigns addresses to **every** PCIe device, not
-just the graphics card.
+just the graphics card. Where it is not needed, it is not used at all.
 
 As this is written, the Z230 is running three PCIe devices at once under it: a
 Pro B60 holding a 32 GiB BAR, an A310 holding a 4 GiB BAR on a different root
@@ -159,6 +199,18 @@ it throughout: network, USB, SATA, audio.
 
 Add-in network cards and HBA/RAID controllers were not tested. Nothing is
 written to firmware, so if one of them misbehaves, uninstall and reboot.
+
+### Devices sharing a root port
+
+Resizing removes and rescans **everything** under the card's root port, so
+anything else living there goes away for a moment too. The card's own HDMI audio
+coming back is fine; an NVMe holding your root filesystem disappearing while the
+machine is starting is not.
+
+The script checks for this and refuses to touch a card whose root port carries
+anything that is not a display or an audio device. If you know what is down
+there and want it to go ahead anyway, put `ALLOW_SHARED_PORT=1` in
+`/etc/hp-rebar-sleeper.conf`.
 
 ### Machines with Intel integrated graphics
 
@@ -210,25 +262,10 @@ the root port above the card instead:
 |---|---|---|
 | `driver 'xe' is already bound ... resizing now would hang the machine` | The driver got there first; `modprobe.blacklist=` is missing or wrong | Check `cat /proc/cmdline` against what `hp-rebar-sleeper.sh check` prints |
 | `BAR2 unassigned. 16 GiB does not fit here.` followed by `rolling back` | There is not enough address space above your RAM | The machine boots normally with the original BAR. See the appendix |
+| `NOT TOUCHING THIS. Root port ... also carries:` | Something that is not a GPU lives under the same root port | Move the card to a slot of its own, or set `ALLOW_SHARED_PORT=1` if you know what is down there |
 | Wrong screen resolution and nothing can see the card, after uninstalling by hand | `modprobe.blacklist=` was left on the kernel command line, so no driver loads | `sudo modprobe i915` (or `xe`) fixes the screen at once; remove the argument and reboot for the BAR |
 | The machine stops before the OS, power LED blinking red and white | This is the firmware, not this project | Count the blinks: red is the major number, white the minor. `3.3` is a graphics initialisation timeout |
 | Cycles fails with a oneAPI initialization error | Blender, not the BAR. **Embree on GPU** needs a ray tracing library that ships as its own package, and Blender may switch that option on by itself after an update | `sudo apt install libze-intel-gpu-raytracing`, then confirm with `ldconfig -p \| grep ze_intel_gpu_raytracing`. Turning Embree on GPU off avoids it too, but you lose hardware ray tracing |
-
-## How it works
-
-Two things are missing on these machines. The firmware publishes no MMIO window
-above 4 GiB, so Linux has nowhere to put a large BAR; and
-`pci_resize_resource()` only reprograms the bridge directly above the device,
-while Arc cards put a PCIe switch between the GPU and its root port, so growing
-the BAR at runtime fails with `-ENOSPC`.
-
-`pci=nocrs` makes Linux ignore the firmware's description and treat the whole
-physical address space as available. The service then writes the wanted size
-into the card's Resizable BAR capability with `setpci`, removes the root port
-and rescans, which makes Linux size every bridge window in the chain at once.
-
-If the BAR cannot be placed, the service puts the old size back and the machine
-boots normally without a large BAR.
 
 ## Configuration file
 
@@ -236,6 +273,7 @@ Optional, `/etc/hp-rebar-sleeper.conf`:
 
     SKIP="0000:0a:00.0"    # leave this card alone
     MAX_SIZE_IDX=13        # never ask for more than 2^13 MiB = 8 GiB
+    ALLOW_SHARED_PORT=1    # resize even if the root port carries other devices
 
 ---
 
@@ -245,15 +283,10 @@ The B60 is a different case and most of the page above does not apply to it.
 
 ## There is nothing to resize
 
-The Pro B60 24GB advertises a 32 GiB BAR out of the box. All you need is
-`pci=nocrs` on the kernel command line. No service, no `modprobe.blacklist=`, no
-`setpci`. Running `hp-rebar-sleeper.sh check` on such a machine says so.
-
-If your B60 is stuck at 256 MB on a **Dell Precision 5820**, that machine has a
-fix of its own:
-[precision-5820-arc-b60-large-bar](https://github.com/skipzx-lab/precision-5820-arc-b60-large-bar).
-It changes a hidden BIOS setting, "MMIO High Granularity Size", with
-`setup_var.efi`, and it needs Above 4G Decoding already enabled.
+The Pro B60 24GB advertises a 32 GiB BAR out of the box. On a machine that needs
+`pci=nocrs`, that argument alone is enough; on one that does not, the card works
+as it is. No service, no `modprobe.blacklist=`, no `setpci`. Running
+`hp-rebar-sleeper.sh check` on such a machine says so.
 
 ## You need a second graphics card
 
@@ -349,18 +382,11 @@ back normally.
 
 ---
 
-## Related projects
+## Prior art
 
-- [arc-rebar](https://github.com/RodBurlamaqui/Intel-ARC-Rebar) — the same core
-  idea, but it requires Above 4G Decoding in the BIOS.
-- [precision-5820-arc-b60-large-bar](https://github.com/skipzx-lab/precision-5820-arc-b60-large-bar)
-  — one machine, one card: an Arc Pro B60 stuck at 256 MB in a Dell Precision
-  5820. Changes a hidden BIOS setting with `setup_var.efi`.
-- [geforce-bar1-resize](https://github.com/noon-at-cgn/geforce-bar1-resize)
-  — a boot-time BAR resize for GeForce cards.
-
-This project is for machines whose BIOS has no Above 4G Decoding option at all.
-If yours has it, the first two are simpler paths.
+The `setpci` plus remove-and-rescan approach is also documented in
+[a gist by Anders Evenrud](https://gist.github.com/andersevenrud/eec93e9151117bc0d6b6133b40eaffa5)
+for a Supermicro H11SSL-i.
 
 ---
 
