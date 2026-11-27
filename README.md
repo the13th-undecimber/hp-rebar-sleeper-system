@@ -4,7 +4,6 @@ Resizable BAR / Large BAR for Intel Arc cards that Linux will not resize by
 itself. No BIOS modification, nothing written to firmware.
 
 - [Read this first](#read-this-first)
-- [Is this your problem?](#is-this-your-problem)
 - [What it actually does](#what-it-actually-does)
 - [Enabling a large BAR](#enabling-a-large-bar)
 - [Arc Pro B60](#arc-pro-b60)
@@ -28,27 +27,6 @@ Nothing here modifies your BIOS. There is no flashing, no `setup_var.efi`, no
 modified firmware image. The change lives in the card's PCI configuration space,
 a power cycle undoes it, and a boot-time service puts it back. To be rid of it
 entirely, run the uninstaller and reboot.
-
----
-
-## Is this your problem?
-
-- Blender lists no Intel GPU under Cycles render devices, even though the card
-  is installed and the display works.
-- `sycl-ls` shows only the CPU.
-- llama.cpp, vLLM, OpenVINO and other oneAPI software cannot find the card.
-- `lspci -vv` says `BAR 2: current size: 256MB` on a card with 12 GB or more.
-- The kernel log says:
-
-      Can't resize LMEM BAR - platform support is missing
-      Using a reduced BAR size of 256MiB.
-      Consider enabling 'Resizable BAR' or similar, if available in the BIOS.
-
-- The system sees the card. Nothing can use it.
-
-If your BIOS has an **Above 4G Decoding** option, turn it on first and reboot.
-On its own that is usually not enough — see below — but it costs nothing and it
-changes which kernel arguments you end up needing.
 
 ---
 
