@@ -30,6 +30,7 @@ CONF=/etc/hp-rebar-sleeper.conf
 
 SKIP=""
 MAX_SIZE_IDX=63
+ALLOW_SHARED_PORT=0
 
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
@@ -37,11 +38,14 @@ MAX_SIZE_IDX=63
 MODE=${1:-apply}
 case "$MODE" in
     check|apply) ;;
-    *) echo "usage: ${0##*/} [check]" >&2; exit 2 ;;
+    modules) ;;          # print the minimal blacklist, one module per line
+    *) echo "usage: ${0##*/} [check|modules]" >&2; exit 2 ;;
 esac
 
 log() {
-    if [ "$MODE" = check ]; then
+    if [ "$MODE" = modules ]; then
+        :
+    elif [ "$MODE" = check ]; then
         printf '%s\n' "$*"
     else
         logger -t hp-rebar-sleeper -- "$*"
@@ -63,6 +67,28 @@ module_for() {
 
 # The root port above a device: the first component of its sysfs path below
 # the host bridge.  A device sitting directly on the root bus returns itself.
+# Everything under a root port is removed and rescanned together, so anything
+# else living there goes away for a moment too.  A graphics card and its own
+# HDMI audio function coming back is fine; an NVMe holding the root filesystem,
+# a network card or a USB controller disappearing mid-boot is not.  List any
+# endpoint under this port that is neither display nor audio.
+foreign_under_port() {
+    local rp=$1 d bdf cls path
+    for d in /sys/bus/pci/devices/*; do
+        bdf=${d##*/}
+        [ "$bdf" = "$rp" ] && continue
+        path=$(readlink -f "$d") || continue
+        case "$path" in */"$rp"/*) ;; *) continue ;; esac
+        cls=$(cat "$d/class" 2>/dev/null) || continue
+        case "$cls" in
+            0x03*)    continue ;;   # display controller
+            0x0403*)  continue ;;   # audio device, i.e. the card's own HDMI out
+            0x0604*|0x0600*|0x0601*) continue ;;  # bridges, not endpoints
+        esac
+        printf '%s(%s) ' "$bdf" "$cls"
+    done
+}
+
 rootport_of() {
     local p
     p=$(readlink -f "/sys/bus/pci/devices/$1") || return 1
@@ -126,6 +152,7 @@ PORTS=""      # their root ports, de-duplicated
 MODULES=""    # every module seen, de-duplicated; these get loaded afterwards
 NEEDBLACK=""  # modules that actually have to be kept out of the way at boot
 BLOCKED=""    # check mode only: devices whose driver is bound right now
+REFUSED=""    # devices left alone because their root port carries something else
 declare -A CUR TGT PORT MOD
 
 for path in /sys/bus/pci/devices/*; do
@@ -173,9 +200,34 @@ for path in /sys/bus/pci/devices/*; do
         continue
     fi
 
+    # Work this out before the "already the right size" exit below, so that
+    # "check" on a machine where the service has already run still tells you
+    # whether the topology is safe.
+    foreign=$(foreign_under_port "$rp")
+
     if [ "$cur" -eq "$tgt" ]; then
         log "$bdf: BAR is already $(human_size "$tgt"). Nothing to do."
+        if [ -n "$foreign" ] && [ "$MODE" != apply ]; then
+            log "$bdf: note: root port $rp also carries: $foreign"
+            log "$bdf: if this ever did need resizing, it would be refused for that."
+        fi
         continue
+    fi
+
+    if [ -n "$foreign" ]; then
+        if [ "$ALLOW_SHARED_PORT" = 1 ]; then
+            log "$bdf: root port $rp also carries: $foreign"
+            log "$bdf: ALLOW_SHARED_PORT=1 is set, carrying on anyway."
+        else
+            log "$bdf: NOT TOUCHING THIS. Root port $rp also carries: $foreign"
+            log "$bdf: resizing removes and rescans everything under $rp, and those"
+            log "$bdf: devices would disappear while the machine is starting. If one"
+            log "$bdf: of them holds your root filesystem, that is not survivable."
+            log "$bdf: move the card to a slot of its own, or set ALLOW_SHARED_PORT=1"
+            log "$bdf: in $CONF if you know what is down there."
+            REFUSED="$REFUSED $bdf"
+            continue
+        fi
     fi
 
     # Clearing COMMAND and removing a root port under a live driver deadlocks
@@ -185,7 +237,7 @@ for path in /sys/bus/pci/devices/*; do
     # we must not touch the device.
     if [ -e "$path/driver" ]; then
         drv=$(basename "$(readlink -f "$path/driver")")
-        if [ "$MODE" = check ]; then
+        if [ "$MODE" != apply ]; then
             log "$bdf: $(human_size "$cur") -> $(human_size "$tgt")  (driver $mod, root port $rp)"
             log "$bdf: '$drv' is bound right now, so this needs a reboot with the blacklist set."
             BLOCKED="$BLOCKED $bdf"
@@ -216,16 +268,42 @@ PORTS=${PORTS# }
 
 # ----------------------------------------------------------------- check ---
 
+if [ "$MODE" = modules ]; then
+    for m in $NEEDBLACK; do printf '%s\n' "$m"; done
+    exit 0
+fi
+
 if [ "$MODE" = check ]; then
     echo
     if [ -z "$MODULES" ]; then
         echo "No Intel Arc GPU with a resizable BAR was found."
         exit 0
     fi
+    if [ -n "$REFUSED" ]; then
+        echo "Left alone because the root port is shared:$REFUSED"
+        echo "Nothing above will be resized unless you move the card or set"
+        echo "ALLOW_SHARED_PORT=1 in $CONF."
+        echo
+    fi
+    if [ -z "$BDFS" ] && [ -z "$BLOCKED" ] && [ -n "$REFUSED" ]; then
+        grep -q 'pci=nocrs' /proc/cmdline \
+            || echo "WARNING: pci=nocrs is not on the current kernel command line."
+        exit 0
+    fi
     if [ -z "$BDFS" ] && [ -z "$BLOCKED" ]; then
-        echo "Nothing needs resizing on this machine."
-        echo "Put pci=nocrs on your kernel command line and you are done."
-        echo "You do not need modprobe.blacklist= and you do not need the service."
+        # A BAR that is already at full size may be the firmware's doing, or it
+        # may be this service's doing earlier in this same boot.  The setting is
+        # volatile, so do not tell someone they can drop a service that is the
+        # only reason their BAR is large.
+        if systemctl is-enabled --quiet hp-rebar-sleeper.service 2>/dev/null; then
+            echo "Nothing to resize right now."
+            echo "The BAR size resets at every power-off, and this service is what puts"
+            echo "it back, so leave it enabled."
+        else
+            echo "Nothing needs resizing on this machine."
+            echo "Put pci=nocrs on your kernel command line and you are done."
+            echo "You do not need modprobe.blacklist= and you do not need the service."
+        fi
     else
         echo "Put this on your kernel command line:"
         echo
