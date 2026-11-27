@@ -39,6 +39,7 @@ MODE=${1:-apply}
 case "$MODE" in
     check|apply) ;;
     modules) ;;          # print the minimal blacklist, one module per line
+    needs-nocrs) ;;      # exit 0 if this machine needs pci=nocrs, 1 if it does not
     *) echo "usage: ${0##*/} [check|modules]" >&2; exit 2 ;;
 esac
 
@@ -67,6 +68,24 @@ module_for() {
 
 # The root port above a device: the first component of its sysfs path below
 # the host bridge.  A device sitting directly on the root bus returns itself.
+# Does the firmware already publish an MMIO window above 4 GiB?  If it does,
+# Linux has somewhere to put a large BAR and pci=nocrs is not needed: the
+# re-enumeration alone is enough.  pci=nocrs is for the machines that publish
+# nothing up there, and on a box with several host bridges, each with its own
+# slice of the address space, throwing that description away would be worse
+# than useless.
+has_window_above_4g() {
+    local line start
+    while read -r line; do
+        case "$line" in *": PCI Bus "*) ;; *) continue ;; esac
+        start=${line%%-*}
+        start=${start// /}
+        case "$start" in *[!0-9a-fA-F]*|"") continue ;; esac
+        [ $(( 16#$start )) -ge 4294967296 ] && return 0
+    done < /proc/iomem
+    return 1
+}
+
 # Everything under a root port is removed and rescanned together, so anything
 # else living there goes away for a moment too.  A graphics card and its own
 # HDMI audio function coming back is fine; an NVMe holding the root filesystem,
@@ -144,6 +163,10 @@ in_list() {
     for item in $@; do [ "$item" = "$needle" ] && return 0; done
     return 1
 }
+
+if [ "$MODE" = needs-nocrs ]; then
+    has_window_above_4g && exit 1 || exit 0
+fi
 
 # ------------------------------------------------------------- discovery ---
 
@@ -285,9 +308,15 @@ if [ "$MODE" = check ]; then
         echo "ALLOW_SHARED_PORT=1 in $CONF."
         echo
     fi
+    if has_window_above_4g; then
+        NOCRS=""
+        WINDOW_NOTE="This machine already publishes an MMIO window above 4 GiB, so pci=nocrs is not needed."
+    else
+        NOCRS="pci=nocrs "
+        WINDOW_NOTE="This machine publishes no MMIO window above 4 GiB, so pci=nocrs is needed to open one."
+    fi
+
     if [ -z "$BDFS" ] && [ -z "$BLOCKED" ] && [ -n "$REFUSED" ]; then
-        grep -q 'pci=nocrs' /proc/cmdline \
-            || echo "WARNING: pci=nocrs is not on the current kernel command line."
         exit 0
     fi
     if [ -z "$BDFS" ] && [ -z "$BLOCKED" ]; then
@@ -301,26 +330,24 @@ if [ "$MODE" = check ]; then
             echo "it back, so leave it enabled."
         else
             echo "Nothing needs resizing on this machine."
-            echo "Put pci=nocrs on your kernel command line and you are done."
             echo "You do not need modprobe.blacklist= and you do not need the service."
         fi
     else
+        echo "$WINDOW_NOTE"
+        echo
         echo "Put this on your kernel command line:"
         echo
-        echo "    pci=nocrs modprobe.blacklist=$(echo "$NEEDBLACK" | tr ' ' ',')"
+        echo "    ${NOCRS}modprobe.blacklist=$(echo "$NEEDBLACK" | tr ' ' ',')"
         echo
         echo "Or, if you expect to swap cards around, this works for any Arc card"
         echo "and never has to be edited again:"
         echo
-        echo "    pci=nocrs modprobe.blacklist=xe,i915"
+        echo "    ${NOCRS}modprobe.blacklist=xe,i915"
         echo
         echo "Would resize:$BDFS$BLOCKED"
         echo "Would remove and rescan:$PORTS"
         [ -n "$BLOCKED" ] && echo "Install the service, then reboot."
     fi
-    echo
-    grep -q 'pci=nocrs' /proc/cmdline \
-        || echo "WARNING: pci=nocrs is not on the current kernel command line."
     exit 0
 fi
 
@@ -344,8 +371,10 @@ finish() {
 
 [ -n "$BDFS" ] || { log "nothing to do"; finish; }
 
-grep -q 'pci=nocrs' /proc/cmdline \
-    || log "WARNING: pci=nocrs is not set; the resize will probably not fit"
+if ! grep -q 'pci=nocrs' /proc/cmdline && ! has_window_above_4g; then
+    log "WARNING: this machine publishes no MMIO window above 4 GiB and pci=nocrs"
+    log "         is not set, so the resize will probably not fit"
+fi
 
 for bdf in $BDFS; do
     setpci -s "$bdf" COMMAND=0000 || { log "$bdf: failed to clear COMMAND"; finish; }

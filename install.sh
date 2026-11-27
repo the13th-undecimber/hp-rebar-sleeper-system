@@ -141,8 +141,18 @@ else
     igpu_note=0
 fi
 
-CMDLINE="pci=nocrs"
-[ -n "$BLACKLIST" ] && CMDLINE="$CMDLINE modprobe.blacklist=$BLACKLIST"
+# pci=nocrs is only for machines whose firmware publishes no MMIO window above
+# 4 GiB.  Where one exists, the re-enumeration alone does the job, and throwing
+# away the firmware's address map would be a step backwards — particularly on a
+# machine with several host bridges, each holding its own slice of it.
+if bash "$SELF_DIR/$SCRIPT_NAME" needs-nocrs; then
+    CMDLINE="pci=nocrs"
+    nocrs_note="no MMIO window above 4 GiB here, so pci=nocrs opens one"
+else
+    CMDLINE=""
+    nocrs_note="an MMIO window above 4 GiB already exists, so pci=nocrs is not needed"
+fi
+[ -n "$BLACKLIST" ] && CMDLINE="${CMDLINE:+$CMDLINE }modprobe.blacklist=$BLACKLIST"
 
 say "Plan:"
 say "  install  $SBIN/$SCRIPT_NAME"
@@ -154,6 +164,9 @@ else
     say "  NOTE     this system does not read $GRUB_DIR, so the kernel"
     say "           arguments will have to be added by hand (shown at the end)"
 fi
+say
+say
+say "  ($nocrs_note)"
 say
 say "  /etc/default/grub is not modified.  Nothing is written to the BIOS."
 say "  Undo all of it with: sudo $0 --uninstall"
