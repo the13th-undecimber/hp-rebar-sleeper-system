@@ -191,6 +191,26 @@ publishes those windows regardless. Whatever that option controls on this
 platform, it is not this. Go by what the firmware actually publishes, which is
 what `check` reports.
 
+What was in the machine. A Xeon W-2123, 32 GB of RAM, **Above 4G Decoding
+disabled**, and the root filesystem on an NVMe SSD in the board's own NVMe slot
+— not one of the PCIe slots, which held four cards:
+
+| Slot | Card |
+|---|---|
+| 1 | NVMe SSD on an adapter card, for data |
+| 2 | Arc A310 |
+| 5 | NVIDIA GT 1030 |
+| 7 | USB port expansion card |
+
+The first run was with the A310 and no second graphics card: install, reboot, and
+the BAR was 4 GiB at `0x48000000000` — inside the window belonging to the card's
+own host bridge, with no kernel argument beyond the driver blacklist.
+
+The GT 1030 and the data NVMe card went in afterwards, with those settings left
+exactly as they were. The machine still came up, still held the 4 GiB BAR, and
+both graphics cards worked. That is the configuration that was in the machine
+when `pci=nocrs` was later forced on by hand and hung it, which is covered next.
+
 ### Machines with more than one host bridge
 
 Ordinary desktops and single-socket workstations have one PCI host bridge.
@@ -226,6 +246,10 @@ back normally on two different machines; a second graphics card — an NVIDIA
 GT 1030 and a Quadro K2000, both on `nouveau` — kept working alongside a card
 holding a large BAR; and every onboard controller on the test machines ran under
 it throughout: network, USB, SATA, audio.
+
+On the P520, a PCIe USB port expansion card sat in a fourth slot throughout and
+kept working. That machine does not use `pci=nocrs`, so this says the
+re-enumeration leaves such a card alone, not that `pci=nocrs` does.
 
 Add-in network cards and HBA/RAID controllers were not tested. Nothing is
 written to firmware, so if one of them misbehaves, uninstall and reboot.
