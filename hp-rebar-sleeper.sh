@@ -86,6 +86,19 @@ has_window_above_4g() {
     return 1
 }
 
+# How many PCI host bridges this machine has.  One is the ordinary desktop and
+# workstation case; server-class boards often have one per processor socket or
+# per IIO stack, each with its own slice of the address space described in the
+# firmware's _CRS.  pci=nocrs throws that description away, which is survivable
+# with a single bridge and, measured on a Lenovo P520 with four, is not.
+host_bridge_count() {
+    local d n=0
+    for d in /sys/devices/pci[0-9a-f]*:[0-9a-f]*; do
+        [ -d "$d" ] && n=$((n + 1))
+    done
+    printf '%s\n' "$n"
+}
+
 # Everything under a root port is removed and rescanned together, so anything
 # else living there goes away for a moment too.  A graphics card and its own
 # HDMI audio function coming back is fine; an NVMe holding the root filesystem,
@@ -314,6 +327,16 @@ if [ "$MODE" = check ]; then
     else
         NOCRS="pci=nocrs "
         WINDOW_NOTE="This machine publishes no MMIO window above 4 GiB, so pci=nocrs is needed to open one."
+        bridges=$(host_bridge_count)
+        if [ "$bridges" -gt 1 ]; then
+            WINDOW_NOTE="$WINDOW_NOTE
+
+!!  But this machine has $bridges PCI host bridges, and pci=nocrs discards the
+!!  per-bridge address map that the firmware uses to keep them apart.  On a
+!!  Lenovo P520 with four host bridges that hung the machine before the desktop
+!!  appeared, with no picture on either graphics card.  This combination has
+!!  never been seen to work.  Try it only if you can get back in afterwards."
+        fi
     fi
 
     if [ -z "$BDFS" ] && [ -z "$BLOCKED" ] && [ -n "$REFUSED" ]; then

@@ -145,9 +145,15 @@ fi
 # 4 GiB.  Where one exists, the re-enumeration alone does the job, and throwing
 # away the firmware's address map would be a step backwards — particularly on a
 # machine with several host bridges, each holding its own slice of it.
+risky_nocrs=0
 if bash "$SELF_DIR/$SCRIPT_NAME" needs-nocrs; then
     CMDLINE="pci=nocrs"
     nocrs_note="no MMIO window above 4 GiB here, so pci=nocrs opens one"
+    bridges=0
+    for d in /sys/devices/pci[0-9a-f]*:[0-9a-f]*; do
+        [ -d "$d" ] && bridges=$((bridges + 1))
+    done
+    [ "$bridges" -gt 1 ] && risky_nocrs=$bridges
 else
     CMDLINE=""
     nocrs_note="an MMIO window above 4 GiB already exists, so pci=nocrs is not needed"
@@ -178,13 +184,34 @@ if [ "$igpu_note" = 1 ]; then
     say
 fi
 
+if [ "$risky_nocrs" != 0 ]; then
+    say "  !! STOP AND READ THIS."
+    say "  !!"
+    say "  !! This machine has $risky_nocrs PCI host bridges, and it needs pci=nocrs."
+    say "  !! pci=nocrs discards the per-bridge address map that the firmware uses to"
+    say "  !! keep those bridges apart.  On a Lenovo P520 with four host bridges that"
+    say "  !! hung the machine before the desktop appeared, with no picture on either"
+    say "  !! graphics card.  This combination has never been seen to work."
+    say "  !!"
+    say "  !! Nothing is written to firmware, so you can still get back: at the GRUB"
+    say "  !! menu press e and delete pci=nocrs from the kernel line, or boot from"
+    say "  !! anything else and run this installer with --uninstall."
+    say "  !!"
+    say "  !! If you try it, an issue saying what happened would be genuinely useful."
+    say
+fi
+
 if [ "$DRY" = 1 ]; then
     say "--dry-run: stopping here."
     exit 0
 fi
 
 if [ "$YES" != 1 ]; then
-    printf 'Go ahead? [y/N] '
+    if [ "$risky_nocrs" != 0 ]; then
+        printf 'Go ahead anyway? [y/N] '
+    else
+        printf 'Go ahead? [y/N] '
+    fi
     read -r reply
     case "$reply" in y|Y|yes|YES) ;; *) say "Nothing was changed."; exit 0 ;; esac
     say

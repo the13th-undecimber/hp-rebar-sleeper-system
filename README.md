@@ -4,6 +4,7 @@ Resizable BAR / Large BAR for Intel Arc cards that Linux will not resize by
 itself. No BIOS modification, nothing written to firmware.
 
 - [Read this first](#read-this-first)
+- [Is this your problem?](#is-this-your-problem)
 - [What it actually does](#what-it-actually-does)
 - [Enabling a large BAR](#enabling-a-large-bar)
 - [Arc Pro B60](#arc-pro-b60)
@@ -27,6 +28,33 @@ Nothing here modifies your BIOS. There is no flashing, no `setup_var.efi`, no
 modified firmware image. The change lives in the card's PCI configuration space,
 a power cycle undoes it, and a boot-time service puts it back. To be rid of it
 entirely, run the uninstaller and reboot.
+
+---
+
+## Is this your problem?
+
+- Blender lists no Intel GPU under Cycles render devices, even though the card
+  is installed and the display works.
+- `sycl-ls` shows only the CPU.
+- llama.cpp, vLLM, OpenVINO and other oneAPI software cannot find the card.
+- `lspci -vv` says `BAR 2: current size: 256MB` on a card with 12 GB or more.
+- The kernel log says:
+
+      Can't resize LMEM BAR - platform support is missing
+      Using a reduced BAR size of 256MiB.
+      Consider enabling 'Resizable BAR' or similar, if available in the BIOS.
+
+- The system sees the card. Nothing can use it.
+
+If your BIOS has an **Above 4G Decoding** option, turn it on first and reboot.
+On its own that is usually not enough — see below — but it costs nothing.
+
+Do not read too much into that setting, though. What matters is not whether the
+option exists or is switched on, but whether your firmware actually publishes an
+MMIO window above 4 GiB. Those are not the same thing: the Lenovo P520 tested
+here has Above 4G Decoding **disabled** in its BIOS and publishes four such
+windows anyway. The tool looks at what is really there rather than at the
+setting, and tells you.
 
 ---
 
@@ -159,6 +187,31 @@ the card's own bridge. **No `pci=nocrs`, no `pci=realloc`** — the re-enumerati
 on its own was enough. On the three HP machines, which publish nothing above
 4 GiB, `pci=nocrs` was required.
 
+Worth knowing: that P520 has **Above 4G Decoding disabled** in its BIOS and
+publishes those windows regardless. Whatever that option controls on this
+platform, it is not this. Go by what the firmware actually publishes, which is
+what `check` reports.
+
+### Machines with more than one host bridge
+
+Ordinary desktops and single-socket workstations have one PCI host bridge.
+Server-class boards often have several — one per socket, or per IIO stack — and
+the firmware gives each its own slice of the address space.
+
+**`pci=nocrs` throws that description away.** With a single host bridge that is
+the whole point and it works. With several it is destructive: on the P520, four
+host bridges, adding `pci=nocrs` by hand hung the machine before the desktop
+appeared, with no picture on either graphics card and no way to reach a console.
+
+The P520 does not need `pci=nocrs`, so the installer never offers it there. But
+a machine that has several host bridges **and** publishes nothing above 4 GiB
+would be asked for it. If yours is one of those, the installer stops and says
+so before doing anything. Nothing is written to firmware, so deleting
+`pci=nocrs` from the kernel line at the GRUB menu gets you back.
+
+No machine in that category has been tested. If you have one, the result either
+way would be worth an issue.
+
 ### Will my other cards still work?
 
 `pci=nocrs` changes how Linux assigns addresses to **every** PCIe device, not
@@ -242,6 +295,7 @@ the root port above the card instead:
 | `BAR2 unassigned. 16 GiB does not fit here.` followed by `rolling back` | There is not enough address space above your RAM | The machine boots normally with the original BAR. See the appendix |
 | `NOT TOUCHING THIS. Root port ... also carries:` | Something that is not a GPU lives under the same root port | Move the card to a slot of its own, or set `ALLOW_SHARED_PORT=1` if you know what is down there |
 | Wrong screen resolution and nothing can see the card, after uninstalling by hand | `modprobe.blacklist=` was left on the kernel command line, so no driver loads | `sudo modprobe i915` (or `xe`) fixes the screen at once; remove the argument and reboot for the BAR |
+| Nothing on screen at all after adding `pci=nocrs`, on any card | Your machine probably has more than one PCI host bridge | Delete `pci=nocrs` from the kernel line at the GRUB menu. See [above](#machines-with-more-than-one-host-bridge) |
 | The machine stops before the OS, power LED blinking red and white | This is the firmware, not this project | Count the blinks: red is the major number, white the minor. `3.3` is a graphics initialisation timeout |
 | Cycles fails with a oneAPI initialization error | Blender, not the BAR. **Embree on GPU** needs a ray tracing library that ships as its own package, and Blender may switch that option on by itself after an update | `sudo apt install libze-intel-gpu-raytracing`, then confirm with `ldconfig -p \| grep ze_intel_gpu_raytracing`. Turning Embree on GPU off avoids it too, but you lose hardware ray tracing |
 
