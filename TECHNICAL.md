@@ -76,6 +76,44 @@ workloads through oneAPI or Level Zero, and some rendering paths.
 once, on any machine. What was checked is that the BAR ends up large and that
 the driver and userspace then see the full amount of CPU-accessible VRAM.
 
+### Why it is worth the trouble anyway
+
+Arc cards depend on this more than other vendors' do, and that is not a guess —
+it is published and Intel say so themselves.
+
+TechPowerUp measured an Arc A770 with Resizable BAR turned off and found average
+performance at **77% of baseline at 1080p, 76% at 1440p and 80% at 4K**: a loss
+of roughly a quarter. The review found **no title where the effect was small**,
+and described one game as a stutter-fest without it. The penalty barely moves
+with resolution, so it is not a case of running out of video memory.
+
+Intel's position is blunter. Intel fellow Tom Petersen's advice for a machine
+without Resizable BAR was to buy an NVIDIA card instead and not bother with Arc.
+The cards and their drivers were designed around it being present.
+
+Two caveats before carrying that number over to anything here. It was measured
+on Alchemist, not Battlemage, and on Windows. **No published measurement of
+Battlemage with Resizable BAR off was found**, which makes the question of what
+it costs on a B580 or a Pro B60 an open one.
+
+- [Intel Arc A770 Tested with PCIe 3.0 and Resizable BAR Off](https://techpowerup.com/review/intel-arc-a770-pcie-3-resizable-bar/30.html)
+- [Arc A770 Loses Up to 24 Percent Performance Without Resizable Bar](https://www.tomshardware.com/news/arc-a770-loses-25-percent-performance-without-resizable-bar)
+
+### The one experiment that was not run
+
+`MAX_SIZE_IDX=8` in the configuration file shrinks a card's BAR to 256 MiB while
+leaving everything else alone, which is exactly the control condition the
+numbers above come from. Running a benchmark with it set and again without it
+would answer the Battlemage question on this hardware.
+
+It was not done. The machine was stable and the owner preferred to leave it
+that way, which is a defensible trade when the reward is one number.
+
+If you have such a machine and the inclination, the result would be worth an
+issue. Run each condition twice and take the second run: the first pass compiles
+shaders, which shows up as a rising frame-rate curve and distorts exactly the
+minimum and percentile figures that matter here.
+
 ---
 
 ## The Resizable BAR capability

@@ -25,7 +25,9 @@ Why it works, what was measured, and what to do when it goes wrong:
    not specific to a vendor, but nobody has tried it anywhere else.
 3. **Only the BAR itself is verified.** The card ends up with a large BAR and
    software can then use it. That is all that was checked.
-4. **Gaming performance was not measured.** There are no frame rates here.
+4. **Gaming performance was not compared.** One game was run and the numbers
+   are in [tested setups](#tested-setups), but nothing was ever run on the same
+   machine with a small BAR, so none of it says what the large BAR is worth.
 
 Nothing here modifies your BIOS. No flashing, no `setup_var.efi`, no modified
 firmware image. The change lives in the card's PCI configuration space, a power
@@ -205,6 +207,13 @@ kernel 7.3.5, same result.
 - **Also worked alongside:** NVMe SSDs on adapter cards, a second graphics card
   on `nouveau`, a PCIe USB expansion card, and every onboard controller.
 - **Not tested:** add-in network cards, HBA and RAID controllers.
+
+**One game, for whatever it is worth.** Black Myth Wukong through Proton on
+Bazzite, Z230 with a Pro B60, 1080p medium with FSR and frame generation: 59 fps
+average, 32 fps minimum, and nothing that felt like stutter. High settings with
+ray tracing was not playable at 17 fps. **This is not a measurement of the
+BAR** — the same machine was never run with a small one — it is only a note that
+a 2013 workstation plays a 2024 game.
 
 Addresses, kernel differences and the arithmetic behind all of this:
 [TECHNICAL.md](TECHNICAL.md).
