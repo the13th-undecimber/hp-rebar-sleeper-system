@@ -3,18 +3,16 @@
 Resizable BAR / Large BAR for Intel Arc cards that Linux will not resize by
 itself. No BIOS modification, nothing written to firmware.
 
-Why it works, and every measurement behind it: [TECHNICAL.md](TECHNICAL.md).
+Why it works, what was measured, and what to do when it goes wrong:
+[TECHNICAL.md](TECHNICAL.md).
 
 - [Read this first](#read-this-first)
 - [Is this your problem?](#is-this-your-problem)
 - [Install](#install)
 - [Check it worked](#check-it-worked)
 - [Uninstall](#uninstall)
-- [Configuration file](#configuration-file)
-- [When it does not work](#when-it-does-not-work)
-- [Fedora, Bazzite and other rpm-ostree systems](#fedora-bazzite-and-other-rpm-ostree-systems)
-- [Arc Pro B60](#arc-pro-b60)
-- [Tested systems](#tested-systems)
+- [Settings that need your attention](#settings-that-need-your-attention)
+- [Tested setups](#tested-setups)
 - [Prior art](#prior-art)
 - [License and credits](#license-and-credits)
 
@@ -53,10 +51,8 @@ uninstaller and reboot.
 If your BIOS has **Above 4G Decoding**, turn it on and reboot before anything
 else. On its own that is usually not enough, but it costs nothing.
 
-Do not read too much into that setting. What matters is whether your firmware
-publishes an MMIO window above 4 GiB, which is not the same thing — the Lenovo
-P520 tested here has the option **disabled** and publishes four such windows
-anyway. The tool looks at what is really there and tells you.
+Do not read too much into that setting. The installer looks at what your
+firmware actually does rather than at the setting, and tells you.
 
 ---
 
@@ -93,8 +89,9 @@ Then reboot.
 
 The installer works the rest out by itself: which card, which driver, which root
 port, how large a BAR the card advertises, and whether this machine needs
-`pci=nocrs`. Kernel arguments go in `/etc/default/grub.d/hp-rebar-sleeper.cfg`,
-so `/etc/default/grub` is not touched.
+`pci=nocrs`. On Fedora, Bazzite and the other rpm-ostree systems it uses
+`rpm-ostree kargs`; everywhere else it writes
+`/etc/default/grub.d/hp-rebar-sleeper.cfg` and leaves `/etc/default/grub` alone.
 
 > **If you installed an earlier version of this by hand,** remove the arguments
 > you added to `/etc/default/grub` first and run `update-grub`. Otherwise they
@@ -125,11 +122,13 @@ To ask what the state of things is at any time, without changing anything:
 
     sudo /usr/local/sbin/hp-rebar-sleeper.sh check
 
+**If it did not work,** see [TECHNICAL.md](TECHNICAL.md#troubleshooting).
+
 ## Uninstall
 
     sudo bash ./install.sh --uninstall
 
-Then reboot. The service, the script and the GRUB drop-in go; a
+Then reboot. The service, the script and the kernel arguments go; a
 `/etc/hp-rebar-sleeper.conf` you wrote stays. Your BAR goes back to what the
 firmware gives it.
 
@@ -140,7 +139,40 @@ press `e`, and add this to the end of the line beginning `linux`:
 
 Ctrl-X boots with this turned off, and you can uninstall from there.
 
-## Configuration file
+On rpm-ostree systems, choose the previous deployment in the boot menu instead.
+It has the old kernel arguments and is the more reliable way back.
+
+---
+
+## Settings that need your attention
+
+The installer works everything else out by itself. These are the things it
+cannot do for you.
+
+### Turn Intel integrated graphics off
+
+**A Z240 with integrated graphics enabled will not start with an Arc card
+fitted.** It stops before the OS with diagnostic code 3.3.
+
+Whether your machine has an integrated GPU depends on the **processor fitted,
+not the model**. On a Z230, an E3-1245v3 or a Core i7-4790 has one; an E3-1271v3
+has none. Check with `lspci | grep VGA`.
+
+### A Pro B60 needs a second graphics card
+
+**The B60 will not bring a machine up on its own.** Fit a second graphics card
+to handle startup — another Arc or an NVIDIA card, **as long as its video BIOS
+supports UEFI**. Integrated graphics is not enough; it has to be a second PCIe
+graphics card.
+
+### Give the card a slot of its own
+
+The script refuses to touch a card whose root port carries anything that is not
+a display or an audio device, because resizing removes and rescans everything
+under that port. Move the card to another slot, or set `ALLOW_SHARED_PORT=1` if
+you know what is down there.
+
+### Configuration file
 
 Optional, `/etc/hp-rebar-sleeper.conf`:
 
@@ -150,170 +182,31 @@ Optional, `/etc/hp-rebar-sleeper.conf`:
 
 ---
 
-## When it does not work
-
-| What you see | What to do |
-|---|---|
-| `driver 'xe' is already bound ... resizing now would hang the machine` | `modprobe.blacklist=` is missing or wrong. Compare `cat /proc/cmdline` with what `hp-rebar-sleeper.sh check` prints |
-| `BAR2 unassigned. 16 GiB does not fit here.` then `rolling back` | Not enough address space above your RAM. The machine boots normally with the original BAR. Set `MAX_SIZE_IDX` to ask for less |
-| `NOT TOUCHING THIS. Root port ... also carries:` | [Devices sharing a root port](#devices-sharing-a-root-port) |
-| The card is in `lspci` but has no driver and nothing under `/sys/class/drm` | [The card holds no address](#the-card-holds-no-address) |
-| Nothing on screen after adding `pci=nocrs` | [More than one host bridge](#more-than-one-host-bridge) |
-| Wrong screen resolution and nothing can see the card, after uninstalling by hand | `modprobe.blacklist=` was left on the kernel command line. `sudo modprobe i915` (or `xe`) fixes the screen at once; remove the argument and reboot for the BAR |
-| The machine stops before the OS, power LED blinking red and white | Firmware, not this project. Count the blinks: red is the major number, white the minor. `3.3` is a graphics initialisation timeout — see [Intel integrated graphics](#intel-integrated-graphics) |
-| Blender's Cycles fails with a oneAPI initialization error | Blender, not the BAR. **Embree on GPU** needs a separate package: `sudo apt install libze-intel-gpu-raytracing` |
-
-### Messages you can ignore
-
-**`snd_hda_intel 0000:xx:xx.x: Unknown capability 0`** — the HDMI audio function
-on the card. Audio works.
-
-**`lspci` reporting a 2.5GT/s x1 link** — Arc cards drop their link when idle.
-For the real width, ask the root port above the card:
-
-    sudo lspci -vv -s 0000:00:01.0 | grep -E 'LnkCap:|LnkSta:'
-
-### The card holds no address
-
-**Symptom.** The card advertises its full size, but no driver attaches, nothing
-appears under `/sys/class/drm`, and no software can see it. `dmesg` says
-`can't assign; no space`, and the driver says `Attempting to resize bar from
-0MiB`.
-
-**Fix: install the service and reboot.** The re-enumeration is the whole of the
-work — there is nothing to resize. `check` reports it as such.
-
-**Measured.** Arc Pro B60 on a Z230 running Bazzite: no driver, no address. After
-installing: 32 GiB BAR, driver attached, display output. No extra kernel
-argument was needed. Why this happens: [TECHNICAL.md](TECHNICAL.md).
-
-### More than one host bridge
-
-**`pci=nocrs` is destructive on these machines.** On a Lenovo P520 with four host
-bridges, adding it by hand hung the machine before the desktop appeared, with no
-picture on either graphics card.
-
-Machines like this usually do not need it, and the installer does not offer it
-there. If yours needs it *and* has several host bridges, the installer stops and
-warns you first. Nothing is written to firmware, so deleting `pci=nocrs` from
-the kernel line at the GRUB menu gets you back.
-
-That combination has never been tested. If you have one, an issue either way
-would be useful.
-
-### Other cards in the machine
-
-**Worked.** NVMe SSDs on adapter cards, on three machines. A second graphics
-card — NVIDIA GT 1030 and Quadro K2000, both on `nouveau`. A PCIe USB port
-expansion card. Every onboard controller throughout: network, USB, SATA, audio.
-Three PCIe devices at once on the Z230: a B60 at 32 GiB, an A310 at 4 GiB on
-another root port, and an NVMe SSD.
-
-**Not tested.** Add-in network cards, HBA and RAID controllers. Nothing is
-written to firmware, so if one misbehaves, uninstall and reboot.
-
-### Devices sharing a root port
-
-Resizing removes and rescans **everything** under the card's root port. The
-card's own HDMI audio coming back is fine; an NVMe holding your root filesystem
-disappearing mid-boot is not.
-
-The script refuses to touch a card whose root port carries anything that is not
-a display or an audio device. To override, set `ALLOW_SHARED_PORT=1` in the
-configuration file.
-
-### Intel integrated graphics
-
-**Z240 with integrated graphics enabled: did not start.** Diagnostic code 3.3,
-before the OS, with both an A310 and a B580. An NVIDIA card in the same slot
-started fine.
-
-**Fix: turn integrated graphics off in the BIOS.**
-
-Whether your machine has one depends on the **processor fitted, not the model**.
-On a Z230, an E3-1245v3 or a Core i7-4790 has it; an E3-1271v3 has none. Check
-with `lspci | grep VGA`. A Z230 with an integrated GPU was not tested.
-
-There is a second reason this matters: `modprobe.blacklist=i915` would hold back
-an integrated GPU as well, leaving you with no display if the service does not
-run. Where one is present, the installer blacklists only what is needed.
-
----
-
-## Fedora, Bazzite and other rpm-ostree systems
-
-**Works, tested on Bazzite.** Fedora 45 base, kernel 7.3.5, on the Z230 with a
-Pro B60 and an A310. Same result as Ubuntu.
-
-`/etc/default/grub` is not where kernel arguments live on these systems, so the
-installer uses `rpm-ostree kargs` instead and records what it added so
-`--uninstall` can take it back out. The install builds a new deployment, which
-is why the reboot is what puts it in place.
-
-**To get back:** the deployment you were on before stays in the boot menu,
-kernel arguments and all. Choose it, or run `rpm-ostree rollback`. This is more
-reliable than editing the kernel line.
-
----
-
-## Arc Pro B60
-
-**There is nothing to resize.** The Pro B60 24GB advertises a 32 GiB BAR out of
-the box. On a machine that needs `pci=nocrs`, that argument alone is enough.
-
-**But advertising it is not the same as holding it.** The B60 can end up with no
-address at all and no driver — see [the card holds no
-address](#the-card-holds-no-address). The service fixes that, and on this card
-that is the only thing it does.
-
-**You need a second graphics card.** The B60 will not bring a machine up on its
-own: the firmware hangs during graphics initialisation and the machine stops
-before the OS. On the Z230 the fan does not even spin. Any second card works,
-another Arc or an NVIDIA card, **as long as its video BIOS supports UEFI**.
-Integrated graphics is not enough — the Z230 here has none at all and fails the
-same way, so what it needs is a second PCIe graphics card, not a display.
-
-**Two Arc cards together: worked.** A Pro B60 and an A310 on the Z230, different
-root ports, different drivers, both with large BARs. The A310 drove the display
-and handled startup; the B60 did the work. Blender rendered on each card alone
-and on both at once.
-
-**The Z240 will not start with one.** No arrangement works: integrated graphics
-on or off, with or without a second graphics card, either slot. Diagnostic code
-3.3 whenever a B60 is fitted.
-
-<sub>My own take: if you are buying a machine for a B60, get a Z230 rather than
-a Z240. Secondhand they cost less, and for an Arc card the extra years buy you
-nothing. This is an opinion, not a measurement.</sub>
-
----
-
-## Tested systems
+## Tested setups
 
 | Machine | Generation | Cards | Driver | Result | Needed |
 |---|---|---|---|---|---|
 | HP Z230 | Haswell, 2013 | B580 | `xe` | 16 GiB | `pci=nocrs` |
 | HP Z230 | | Pro B60 + A310 | `xe` + `i915` | 32 GiB + 4 GiB | `pci=nocrs` |
 | HP Z240 | Skylake, 2015 | B580 | `xe` | 16 GiB | `pci=nocrs` |
-| HP Pavilion h8 | Sandy Bridge, 2011 | A770 | `i915` | 16 GiB | `pci=nocrs`, and see below |
+| HP Pavilion h8 | Sandy Bridge, 2011 | A770 | `i915` | 16 GiB | `pci=nocrs`, kernel 6.8 |
 | Lenovo ThinkStation P520 | Skylake-W, 2017 | A310 | `i915` | 4 GiB | **nothing but the service** |
 
-Ubuntu 26.04 throughout, and the Z230 again on Bazzite.
+Ubuntu 26.04 throughout, and the Z230 again on **Bazzite** — Fedora 45 base,
+kernel 7.3.5, same result.
 
-**The P520 needed no `pci=nocrs` at all.** Its firmware publishes four windows
-above 4 GiB, one per host bridge, and the BAR landed in the one belonging to the
-card's own bridge. Its BIOS has Above 4G Decoding **disabled** and publishes
-them regardless.
+- **Z230 with a Pro B60 and an A310 together:** both held large BARs, on
+  different root ports under different drivers. Blender rendered on each card
+  alone and on both at once.
+- **Pavilion h8:** a 36-bit machine with only just enough address space. 16 GiB
+  works on kernel 6.8; on 7.0 the service rolls back and the machine boots
+  normally with the original BAR.
+- **Z240 with a Pro B60:** does not start, in any arrangement.
+- **Also worked alongside:** NVMe SSDs on adapter cards, a second graphics card
+  on `nouveau`, a PCIe USB expansion card, and every onboard controller.
+- **Not tested:** add-in network cards, HBA and RAID controllers.
 
-**The Pavilion h8 is a 36-bit machine and only just fits.** A 16 GiB BAR works
-on kernel 6.8 and does not on kernel 7.0, where the service rolls back and the
-machine boots normally with the original BAR. That machine also runs a modified
-BIOS, `IPISB-CH_GPU-fix-v2`, for an unrelated reason: it turns legacy mode off,
-which a 2011 consumer board needs before an Arc card will start at all. It adds
-no Above 4G Decoding and no Resizable BAR setting, and the large BAR does not
-come from it.
-
-Addresses, address maps and the arithmetic behind all of this:
+Addresses, kernel differences and the arithmetic behind all of this:
 [TECHNICAL.md](TECHNICAL.md).
 
 ---
