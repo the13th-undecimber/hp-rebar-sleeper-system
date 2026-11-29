@@ -138,6 +138,17 @@ highest_bit() {
     printf '%s\n' "$i"
 }
 
+# How a device's line reads in the plan.  Usually a resize; for a card that
+# already advertises the right size but holds no address, there is nothing to
+# resize and the re-enumeration is the whole of the work.
+change_desc() {
+    if [ "$1" -eq "$2" ]; then
+        printf '%s, unassigned -> re-enumerate\n' "$(human_size "$2")"
+    else
+        printf '%s -> %s\n' "$(human_size "$1")" "$(human_size "$2")"
+    fi
+}
+
 # 2^idx MiB rendered for humans.
 human_size() {
     local idx=$1
@@ -149,6 +160,22 @@ human_size() {
 }
 
 bar2_of() { sed -n 3p "/sys/bus/pci/devices/$1/resource" 2>/dev/null; }
+
+# Was this BAR given an address at all?  A resource line of all zeroes means the
+# kernel could not place it.  This matters because the ReBAR control register
+# says what the card *asks for*, not what it *got*: a card can advertise its full
+# size and still hold no address, in which case its driver cannot even map its
+# registers and the probe fails.  Measured on an Arc Pro B60, which asks for a
+# 32 GiB BAR plus 56 GiB of SR-IOV virtual-function BARs and was left with
+# nothing at all on one kernel while another placed it at 0x1000000000.
+bar_unassigned() {
+    local line
+    line=$(sed -n "$(( $2 + 1 ))p" "/sys/bus/pci/devices/$1/resource" 2>/dev/null) || return 1
+    case "$line" in
+        "0x0000000000000000 0x0000000000000000"*) return 0 ;;
+        *)                                        return 1 ;;
+    esac
+}
 
 wait_for_dev() {
     local i
@@ -189,6 +216,7 @@ MODULES=""    # every module seen, de-duplicated; these get loaded afterwards
 NEEDBLACK=""  # modules that actually have to be kept out of the way at boot
 BLOCKED=""    # check mode only: devices whose driver is bound right now
 REFUSED=""    # devices left alone because their root port carries something else
+UNASSIGNED="" # devices the kernel gave no address at all
 declare -A CUR TGT PORT MOD
 
 for path in /sys/bus/pci/devices/*; do
@@ -241,13 +269,25 @@ for path in /sys/bus/pci/devices/*; do
     # whether the topology is safe.
     foreign=$(foreign_under_port "$rp")
 
-    if [ "$cur" -eq "$tgt" ]; then
+    if bar_unassigned "$bdf" 0 || bar_unassigned "$bdf" 2; then
+        unassigned=1
+    else
+        unassigned=0
+    fi
+
+    if [ "$cur" -eq "$tgt" ] && [ "$unassigned" = 0 ]; then
         log "$bdf: BAR is already $(human_size "$tgt"). Nothing to do."
         if [ -n "$foreign" ] && [ "$MODE" != apply ]; then
             log "$bdf: note: root port $rp also carries: $foreign"
             log "$bdf: if this ever did need resizing, it would be refused for that."
         fi
         continue
+    fi
+
+    if [ "$unassigned" = 1 ]; then
+        log "$bdf: this card holds no address at all, so its driver cannot attach."
+        log "$bdf: re-enumerating its root port is the one thing that might place it."
+        UNASSIGNED="$UNASSIGNED $bdf"
     fi
 
     if [ -n "$foreign" ]; then
@@ -274,7 +314,7 @@ for path in /sys/bus/pci/devices/*; do
     if [ -e "$path/driver" ]; then
         drv=$(basename "$(readlink -f "$path/driver")")
         if [ "$MODE" != apply ]; then
-            log "$bdf: $(human_size "$cur") -> $(human_size "$tgt")  (driver $mod, root port $rp)"
+            log "$bdf: $(change_desc "$cur" "$tgt")  (driver $mod, root port $rp)"
             log "$bdf: '$drv' is bound right now, so this needs a reboot with the blacklist set."
             BLOCKED="$BLOCKED $bdf"
             in_list "$mod" "$NEEDBLACK" || NEEDBLACK="$NEEDBLACK $mod"
@@ -294,13 +334,14 @@ for path in /sys/bus/pci/devices/*; do
     in_list "$rp" "$PORTS" || PORTS="$PORTS $rp"
     in_list "$mod" "$NEEDBLACK" || NEEDBLACK="$NEEDBLACK $mod"
 
-    log "$bdf: $(human_size "$cur") -> $(human_size "$tgt")  (driver $mod, root port $rp)"
+    log "$bdf: $(change_desc "$cur" "$tgt")  (driver $mod, root port $rp)"
 done
 
 MODULES=${MODULES# }
 NEEDBLACK=${NEEDBLACK# }
 BDFS=${BDFS# }
 PORTS=${PORTS# }
+UNASSIGNED=${UNASSIGNED# }
 
 # ----------------------------------------------------------------- check ---
 
@@ -321,7 +362,26 @@ if [ "$MODE" = check ]; then
         echo "ALLOW_SHARED_PORT=1 in $CONF."
         echo
     fi
-    if has_window_above_4g; then
+    if [ -n "$UNASSIGNED" ]; then
+        echo "Holding no address at all:$UNASSIGNED"
+        echo "The kernel could not place these cards' BARs anywhere, so their drivers"
+        echo "cannot attach and the cards are unusable as they stand. There is nothing"
+        echo "to resize on them; re-enumerating their root port is the whole of the work,"
+        echo "and it may still not fit. Check with: lspci -k -s <device>"
+        echo
+    fi
+    if grep -q 'pci=nocrs' /proc/cmdline; then
+        # pci=nocrs is what opens those windows, so with it in place /proc/iomem
+        # shows them whether or not the firmware publishes any of its own.  The
+        # question cannot be answered from inside a boot that already has it.
+        NOCRS="pci=nocrs "
+        WINDOW_NOTE="pci=nocrs is already on this machine's kernel command line, which is why
+there are MMIO windows above 4 GiB to see.  That makes it impossible to tell
+from here whether the firmware would publish any on its own, so take no
+answer from this about whether you still need it.  To find out, boot once
+without it: at the GRUB menu press e and delete it from the kernel line.
+Nothing is written to firmware, so that experiment costs one reboot."
+    elif has_window_above_4g; then
         NOCRS=""
         WINDOW_NOTE="This machine already publishes an MMIO window above 4 GiB, so pci=nocrs is not needed."
     else
@@ -476,7 +536,9 @@ if [ -n "$FAILED" ]; then
         fi
     done
 
-    log "a smaller BAR would fit: set MAX_SIZE_IDX in $CONF and reboot"
+    log "a smaller BAR may fit: set MAX_SIZE_IDX in $CONF and reboot."
+    log "note that a card's own BAR is not always all it asks for - SR-IOV"
+    log "virtual-function BARs count too, and MAX_SIZE_IDX cannot shrink those."
 fi
 
 finish

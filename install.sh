@@ -18,6 +18,7 @@ SELF_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 SCRIPT_NAME=hp-rebar-sleeper.sh
 UNIT_NAME=hp-rebar-sleeper.service
 CONF=/etc/hp-rebar-sleeper.conf
+KARGS_STATE=/etc/hp-rebar-sleeper.kargs
 
 SBIN=/usr/local/sbin
 UNIT_DIR=/etc/systemd/system
@@ -66,6 +67,17 @@ grub_dropin_supported() {
     return 1
 }
 
+# Fedora Silverblue, Bazzite, Bluefin and the other rpm-ostree systems ignore
+# /etc/default/grub entirely.  There, kernel arguments belong to the deployment
+# and are changed with rpm-ostree kargs, which builds a new deployment that the
+# next boot uses.  Telling the user to edit /etc/default/grub on such a machine
+# would be advice that silently does nothing.
+ostree_booted() {
+    [ -e /run/ostree-booted ] || return 1
+    command -v rpm-ostree >/dev/null 2>&1 || return 1
+    return 0
+}
+
 regenerate_grub() {
     if command -v update-grub >/dev/null 2>&1; then
         run update-grub
@@ -103,7 +115,22 @@ if [ "$UNINSTALL" = 1 ]; then
     [ -e "$UNIT_DIR/$UNIT_NAME" ] && run rm -f "$UNIT_DIR/$UNIT_NAME"
     run systemctl daemon-reload
     [ -e "$SBIN/$SCRIPT_NAME" ] && run rm -f "$SBIN/$SCRIPT_NAME"
-    if [ -e "$GRUB_FILE" ]; then
+    if ostree_booted; then
+        if [ -r "$KARGS_STATE" ]; then
+            del=()
+            while read -r k; do
+                [ -n "$k" ] && del+=("--delete-if-present=$k")
+            done < "$KARGS_STATE"
+            if [ ${#del[@]} -gt 0 ]; then
+                run rpm-ostree kargs "${del[@]}"
+            fi
+            run rm -f "$KARGS_STATE"
+        else
+            say "  no record of which kernel arguments were added here."
+            say "  List them with: rpm-ostree kargs"
+            say "  Remove one with: rpm-ostree kargs --delete-if-present=pci=nocrs"
+        fi
+    elif [ -e "$GRUB_FILE" ]; then
         run rm -f "$GRUB_FILE"
         regenerate_grub
     else
@@ -160,21 +187,41 @@ else
 fi
 [ -n "$BLACKLIST" ] && CMDLINE="${CMDLINE:+$CMDLINE }modprobe.blacklist=$BLACKLIST"
 
+if ostree_booted; then
+    BOOT_METHOD=ostree
+elif grub_dropin_supported; then
+    BOOT_METHOD=grub-dropin
+else
+    BOOT_METHOD=manual
+fi
+
 say "Plan:"
 say "  install  $SBIN/$SCRIPT_NAME"
 say "  install  $UNIT_DIR/$UNIT_NAME, and enable it"
-if grub_dropin_supported; then
-    say "  create   $GRUB_FILE, adding:  $CMDLINE"
-    say "  run      update-grub"
-else
-    say "  NOTE     this system does not read $GRUB_DIR, so the kernel"
-    say "           arguments will have to be added by hand (shown at the end)"
-fi
+case $BOOT_METHOD in
+    ostree)
+        say "  run      rpm-ostree kargs, adding:  $CMDLINE"
+        ;;
+    grub-dropin)
+        say "  create   $GRUB_FILE, adding:  $CMDLINE"
+        say "  run      update-grub"
+        ;;
+    manual)
+        say "  NOTE     this system does not read $GRUB_DIR, so the kernel"
+        say "           arguments will have to be added by hand (shown at the end)"
+        ;;
+esac
 say
 say
 say "  ($nocrs_note)"
 say
-say "  /etc/default/grub is not modified.  Nothing is written to the BIOS."
+if [ "$BOOT_METHOD" = ostree ]; then
+    say "  This is an rpm-ostree system, so the kernel arguments go to the"
+    say "  deployment rather than to /etc/default/grub, and a new deployment is"
+    say "  created.  Nothing is written to the BIOS."
+else
+    say "  /etc/default/grub is not modified.  Nothing is written to the BIOS."
+fi
 say "  Undo all of it with: sudo $0 --uninstall"
 say
 if [ "$igpu_note" = 1 ]; then
@@ -217,40 +264,75 @@ if [ "$YES" != 1 ]; then
     say
 fi
 
+run mkdir -p "$SBIN"
 run install -m 0755 "$SELF_DIR/$SCRIPT_NAME" "$SBIN/$SCRIPT_NAME"
 run install -m 0644 "$SELF_DIR/$UNIT_NAME"   "$UNIT_DIR/$UNIT_NAME"
+
+# On a system with SELinux enforcing, a file that landed with the wrong label
+# will not be executed by systemd.  Harmless everywhere else.
+if command -v restorecon >/dev/null 2>&1; then
+    run restorecon -F "$SBIN/$SCRIPT_NAME" "$UNIT_DIR/$UNIT_NAME"
+fi
+
 run systemctl daemon-reload
 run systemctl enable "$UNIT_NAME"
 
-if grub_dropin_supported; then
-    run mkdir -p "$GRUB_DIR"
-    if [ "$DRY" = 1 ]; then
-        printf '  would write: %s\n' "$GRUB_FILE"
-    else
-        cat > "$GRUB_FILE" <<EOF
+case $BOOT_METHOD in
+    ostree)
+        add=()
+        for k in $CMDLINE; do
+            add+=("--append-if-missing=$k")
+        done
+        if [ ${#add[@]} -gt 0 ]; then
+            run rpm-ostree kargs "${add[@]}"
+            if [ "$DRY" != 1 ]; then
+                printf '%s\n' $CMDLINE > "$KARGS_STATE"
+            fi
+        fi
+        ;;
+    grub-dropin)
+        run mkdir -p "$GRUB_DIR"
+        if [ "$DRY" = 1 ]; then
+            printf '  would write: %s\n' "$GRUB_FILE"
+        else
+            cat > "$GRUB_FILE" <<EOF
 # Written by hp-rebar-sleeper's install.sh.
 # Delete this file and run update-grub to undo it.
 GRUB_CMDLINE_LINUX_DEFAULT="\$GRUB_CMDLINE_LINUX_DEFAULT $CMDLINE"
 EOF
-    fi
-    regenerate_grub
-fi
+        fi
+        regenerate_grub
+        ;;
+esac
 
 say
 say "Installed."
 say
-if grub_dropin_supported; then
-    say "Reboot, then check it worked with:"
-else
-    say "Add this to GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub:"
-    say
-    say "    $CMDLINE"
-    say
-    say "then run update-grub, reboot, and check it worked with:"
-fi
+case $BOOT_METHOD in
+    grub-dropin)
+        say "Reboot, then check it worked with:"
+        ;;
+    ostree)
+        say "The kernel arguments are in a new deployment, so the reboot is what"
+        say "puts them in place.  Reboot, then check it worked with:"
+        ;;
+    manual)
+        say "Add this to GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub:"
+        say
+        say "    $CMDLINE"
+        say
+        say "then run update-grub, reboot, and check it worked with:"
+        ;;
+esac
 say
 say "    journalctl -b -t hp-rebar-sleeper"
 say
 say "If the machine does not come up, hold Shift at boot, press e, and add"
 say "    systemd.mask=$UNIT_NAME"
 say "to the kernel line.  That starts the machine with this turned off."
+if [ "$BOOT_METHOD" = ostree ]; then
+    say
+    say "On this system you also have the deployment before this one waiting in"
+    say "the boot menu.  Choosing it starts the machine exactly as it was, kernel"
+    say "arguments and all, and 'rpm-ostree rollback' makes that the default."
+fi

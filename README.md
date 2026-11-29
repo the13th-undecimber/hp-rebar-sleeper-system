@@ -122,6 +122,14 @@ and whether this machine needs `pci=nocrs`. It adds the kernel arguments through
 `/etc/default/grub.d/hp-rebar-sleeper.cfg`, so `/etc/default/grub` is not
 touched and nothing of yours is edited.
 
+On **Fedora Silverblue, Bazzite, Bluefin** and the other rpm-ostree systems,
+`/etc/default/grub` is not where kernel arguments live at all, so the installer
+uses `rpm-ostree kargs` instead and writes down what it added so
+`--uninstall` can take it back out. That builds a new deployment, which is why
+the reboot is the part that puts it in place — and why the deployment you were
+on before stays in the boot menu, kernel arguments and all, as a way back.
+Tested on Bazzite; see [verified systems](#verified-systems).
+
 > **If you installed an earlier version of this by hand,** remove the arguments
 > you added to `/etc/default/grub` first and run `update-grub`. Otherwise they
 > will be there twice, and the uninstaller will not be able to remove them.
@@ -178,7 +186,13 @@ uninstall from there.
 | HP Pavilion h8 | Sandy Bridge, 2011 | A770 | `i915` | 16 GiB | `pci=nocrs`, see the appendix |
 | Lenovo ThinkStation P520 | Skylake-W, 2017 | A310 | `i915` | 4 GiB | **nothing but the service** |
 
-All on Ubuntu 26.04.
+All on Ubuntu 26.04, and the last Z230 row again on **Bazzite** — a Fedora 45
+base running kernel 7.3.5, with the kernel arguments set through
+`rpm-ostree kargs` rather than GRUB. Two kernel lines that far apart reaching
+the same result is the best evidence here that the method does not depend on
+one kernel's behaviour. It also turned up a failure the Ubuntu runs never
+showed: [a card that advertises the right size and still does not
+work](#a-card-that-advertises-the-right-size-and-still-does-not-work).
 
 The P520 is the interesting row. Its firmware publishes four separate windows
 above 4 GiB, one per host bridge, and the BAR landed inside the one belonging to
@@ -210,6 +224,50 @@ The GT 1030 and the data NVMe card went in afterwards, with those settings left
 exactly as they were. The machine still came up, still held the 4 GiB BAR, and
 both graphics cards worked. That is the configuration that was in the machine
 when `pci=nocrs` was later forced on by hand and hung it, which is covered next.
+
+### A card that advertises the right size and still does not work
+
+There is a second way for this to go wrong, and it looks nothing like a small
+BAR. The card advertises its full size — `lspci` and this script both agree it
+is 32 GiB — and yet it does not work at all. No driver is attached, nothing
+appears under `/sys/class/drm` for it, and software cannot see the card.
+
+What happened is that the kernel never gave the card **an address**. The size in
+the Resizable BAR register is what the card *asks for*, not what it *got*. If
+the request does not fit when the machine starts, every one of the card's BARs
+is left at zero, the driver cannot even reach the card's registers, and the
+probe fails:
+
+    pci 0000:03:00.0: BAR 2 [mem size 0x800000000 64bit pref]: can't assign; no space
+    xe 0000:03:00.0: [drm] Attempting to resize bar from 0MiB -> 32768MiB
+    xe 0000:03:00.0: [drm] *ERROR* Failed to map GTTMMADR_BAR
+    xe 0000:03:00.0: probe with driver xe failed with error -5
+
+`from 0MiB` is the tell. That is a card holding nothing.
+
+An **Arc Pro B60** on the Z230 does exactly this on some kernels, because its
+32 GiB BAR is not all it asks for. The card supports SR-IOV, so the kernel also
+sizes the BARs for seven virtual functions — another 56 GiB — and the whole
+request, about 88 GiB, has to be placed as one. Where it does not fit on the
+first attempt, even the card's 16 MiB register BAR and its 2 MiB ROM fail with
+`no space`, which is the signature: a 16 MiB BAR does not fail for want of room
+unless the window above it was never established.
+
+**The re-enumeration fixes this, and that is now part of what the service is
+for.** Removing the root port and rescanning makes the kernel place the card
+again from scratch, after the rest of the machine has settled, and on the Z230
+that put the B60's BAR at `0x1000000000` where the boot-time attempt had placed
+nothing. No extra kernel argument was needed — not `pci=realloc`, nothing beyond
+what was already there.
+
+So `check` will tell you when a card holds no address, and treat it as work to
+do even though there is nothing to resize:
+
+    0000:03:00.0: this card holds no address at all, so its driver cannot attach.
+    0000:03:00.0: 32 GiB, unassigned -> re-enumerate  (driver xe, root port 0000:00:01.0)
+
+It may still not fit. If it does not, the service puts the card back as it found
+it and says so.
 
 ### Machines with more than one host bridge
 
@@ -317,6 +375,7 @@ the root port above the card instead:
 | `driver 'xe' is already bound ... resizing now would hang the machine` | The driver got there first; `modprobe.blacklist=` is missing or wrong | Check `cat /proc/cmdline` against what `hp-rebar-sleeper.sh check` prints |
 | `BAR2 unassigned. 16 GiB does not fit here.` followed by `rolling back` | There is not enough address space above your RAM | The machine boots normally with the original BAR. See the appendix |
 | `NOT TOUCHING THIS. Root port ... also carries:` | Something that is not a GPU lives under the same root port | Move the card to a slot of its own, or set `ALLOW_SHARED_PORT=1` if you know what is down there |
+| The card is in `lspci` but has no driver, nothing under `/sys/class/drm`, and no software can see it | The kernel gave it no address at all. `dmesg` says `can't assign; no space` and the driver says `from 0MiB` | Install the service and reboot; the re-enumeration is what places it. See [above](#a-card-that-advertises-the-right-size-and-still-does-not-work) |
 | Wrong screen resolution and nothing can see the card, after uninstalling by hand | `modprobe.blacklist=` was left on the kernel command line, so no driver loads | `sudo modprobe i915` (or `xe`) fixes the screen at once; remove the argument and reboot for the BAR |
 | Nothing on screen at all after adding `pci=nocrs`, on any card | Your machine probably has more than one PCI host bridge | Delete `pci=nocrs` from the kernel line at the GRUB menu. See [above](#machines-with-more-than-one-host-bridge) |
 | The machine stops before the OS, power LED blinking red and white | This is the firmware, not this project | Count the blinks: red is the major number, white the minor. `3.3` is a graphics initialisation timeout |
@@ -342,6 +401,14 @@ The Pro B60 24GB advertises a 32 GiB BAR out of the box. On a machine that needs
 `pci=nocrs`, that argument alone is enough; on one that does not, the card works
 as it is. No service, no `modprobe.blacklist=`, no `setpci`. Running
 `hp-rebar-sleeper.sh check` on such a machine says so.
+
+**That is not the same as the card working.** The B60 also asks for 56 GiB of
+SR-IOV virtual-function BARs on top of its own 32 GiB, and on some kernels that
+whole request cannot be placed at startup, which leaves the card with no address
+and no driver. The service fixes it, but for a different reason than usual:
+there is nothing to resize, and the re-enumeration is the whole of the work.
+This is its own section: [a card that advertises the right size and still does
+not work](#a-card-that-advertises-the-right-size-and-still-does-not-work).
 
 ## You need a second graphics card
 
