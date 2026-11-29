@@ -22,6 +22,7 @@ believe the measurement.
 - [36-bit machines](#36-bit-machines)
 - [Assessing a machine before you try](#assessing-a-machine-before-you-try)
 - [Device IDs and drivers](#device-ids-and-drivers)
+- [A game benchmark](#a-game-benchmark)
 - [Measurements](#measurements)
 
 ---
@@ -99,20 +100,8 @@ it costs on a B580 or a Pro B60 an open one.
 - [Intel Arc A770 Tested with PCIe 3.0 and Resizable BAR Off](https://techpowerup.com/review/intel-arc-a770-pcie-3-resizable-bar/30.html)
 - [Arc A770 Loses Up to 24 Percent Performance Without Resizable Bar](https://www.tomshardware.com/news/arc-a770-loses-25-percent-performance-without-resizable-bar)
 
-### The one experiment that was not run
-
-`MAX_SIZE_IDX=8` in the configuration file shrinks a card's BAR to 256 MiB while
-leaving everything else alone, which is exactly the control condition the
-numbers above come from. Running a benchmark with it set and again without it
-would answer the Battlemage question on this hardware.
-
-It was not done. The machine was stable and the owner preferred to leave it
-that way, which is a defensible trade when the reward is one number.
-
-If you have such a machine and the inclination, the result would be worth an
-issue. Run each condition twice and take the second run: the first pass compiles
-shaders, which shows up as a rising frame-rate curve and distorts exactly the
-minimum and percentile figures that matter here.
+One benchmark was run on this hardware, and it does not answer that question
+either. It is in its own section: [a game benchmark](#a-game-benchmark).
 
 ---
 
@@ -519,6 +508,46 @@ This is expected. The script loads both drivers after the re-enumeration and
 lets them sort it out, which is why `modprobe.blacklist=xe,i915` can be left on
 the kernel command line permanently and cards can be swapped without editing
 anything.
+
+---
+
+## A game benchmark
+
+This section is about a game, not about Resizable BAR. It is here because people
+ask, not because it demonstrates anything about the BAR.
+
+**Setup.** Black Myth Wukong, its own built-in benchmark, run through Proton on
+Bazzite. HP Z230, Xeon E3-1271v3, 32 GB, Arc Pro B60, 1920 × 1080, virtual
+fullscreen, frame generation on, DX12.
+
+| Preset | Upscaler | Ray tracing | Average | Min | 95th percentile |
+|---|---|---|---|---|---|
+| Medium | FSR | off | 59 | 32 | 55 |
+| Medium | XeSS | off | 55 | 24 | 45 |
+| High | XeSS | medium | 17 | 12 | 13 |
+
+Frame generation was on in all three, so the figures include generated frames
+and the rendered rate is roughly half of what is shown.
+
+**What this does not tell you.**
+
+The large BAR was in place for all three runs, and nothing was run without it.
+The comparison that would have been informative is available and was not taken:
+`MAX_SIZE_IDX=8` in the configuration file shrinks the card's BAR to 256 MiB and
+leaves everything else alone, which is the same control condition the published
+A770 figures come from. Running the benchmark with it set and again without it
+would answer the Battlemage question on this hardware. The machine was stable
+and its owner preferred to leave it that way.
+
+A built-in benchmark is also not the same thing as playing the game. It runs a
+fixed sequence under conditions of its own choosing, so **what any of these
+numbers mean for actually playing is not something this can establish.**
+
+Two things to know if you do run the comparison. Run each condition twice and
+use the second run, because the first pass compiles shaders and the frame-rate
+curve climbs throughout it. And virtual fullscreen appears to cap the frame rate
+at the display's refresh rate, which flattens averages near 60 and makes the
+minimum the more useful number.
 
 ---
 

@@ -208,12 +208,12 @@ kernel 7.3.5, same result.
   on `nouveau`, a PCIe USB expansion card, and every onboard controller.
 - **Not tested:** add-in network cards, HBA and RAID controllers.
 
-**One game, for whatever it is worth.** Black Myth Wukong through Proton on
-Bazzite, Z230 with a Pro B60, 1080p medium with FSR and frame generation: 59 fps
-average, 32 fps minimum, and nothing that felt like stutter. High settings with
-ray tracing was not playable at 17 fps. **This is not a measurement of the
-BAR** — the same machine was never run with a small one — it is only a note that
-a 2013 workstation plays a 2024 game.
+**One game benchmark.** Black Myth Wukong through Proton on Bazzite, Z230 with a
+Pro B60, 1080p medium with FSR and frame generation: 59 fps average, 32 fps
+minimum. High settings with ray tracing: 17 fps. **Nothing was run with a small
+BAR for comparison**, so this says nothing about what the large BAR is worth,
+and a built-in benchmark is not the same as playing the game. Details and the
+comparison that was not taken: [TECHNICAL.md](TECHNICAL.md#a-game-benchmark).
 
 Addresses, kernel differences and the arithmetic behind all of this:
 [TECHNICAL.md](TECHNICAL.md).
